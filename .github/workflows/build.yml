@@ -1,0 +1,946 @@
+name: Build PongBot APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create project files
+        run: |
+          mkdir -p app app/src/main app/src/main/java/com/example/pongbot app/src/main/res/values app/src/main/res/xml
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "PongBot"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=false
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.pongbot"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.pongbot"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
+              <application
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".CaptureService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+
+                  <service
+                      android:name=".BotAccessibility"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">PongBot</string>
+              <string name="a11y_desc">&#x64A;&#x62A;&#x64A;&#x62D; &#x644;&#x644;&#x62A;&#x637;&#x628;&#x64A;&#x642; &#x62A;&#x62D;&#x631;&#x64A;&#x643; &#x627;&#x644;&#x645;&#x636;&#x631;&#x628; &#x628;&#x625;&#x635;&#x628;&#x639; &#x627;&#x641;&#x62A;&#x631;&#x627;&#x636;&#x64A; &#x623;&#x62B;&#x646;&#x627;&#x621; &#x627;&#x644;&#x644;&#x639;&#x628;</string>
+          </resources>
+          EOF
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRequestFilterKeyEvents"
+              android:canPerformGestures="true"
+              android:canRequestFilterKeyEvents="true"
+              android:description="@string/a11y_desc"
+              android:notificationTimeout="100" />
+          EOF
+          cat > app/src/main/java/com/example/pongbot/Main.kt <<'EOF'
+          package com.example.pongbot
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.View
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.TextView
+          import android.widget.Toast
+
+          object Cfg {
+              @Volatile var top = 12
+              @Volatile var line = 82
+              @Volatile var fingerY = 88
+              @Volatile var side = 0
+              @Volatile var sens = 90
+
+              fun load(c: Context) {
+                  val s = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                  top = s.getInt("top", top)
+                  line = s.getInt("line", line)
+                  fingerY = s.getInt("fy", fingerY)
+                  side = s.getInt("side", side)
+                  sens = s.getInt("sens", sens)
+              }
+
+              fun save(c: Context) {
+                  c.getSharedPreferences("cfg", Context.MODE_PRIVATE).edit()
+                      .putInt("top", top).putInt("line", line).putInt("fy", fingerY)
+                      .putInt("side", side).putInt("sens", sens).apply()
+              }
+          }
+
+          class MainActivity : Activity() {
+              private lateinit var status: TextView
+
+              private fun addText(p: LinearLayout, t: String, size: Float = 16f): TextView {
+                  val v = TextView(this)
+                  v.text = t
+                  v.textSize = size
+                  v.setPadding(0, 16, 0, 8)
+                  p.addView(v)
+                  return v
+              }
+
+              private fun addBtn(p: LinearLayout, t: String, f: () -> Unit) {
+                  val b = Button(this)
+                  b.text = t
+                  b.setOnClickListener { f() }
+                  p.addView(b)
+              }
+
+              private fun addSlider(p: LinearLayout, label: String, min: Int, max: Int, get: () -> Int, set: (Int) -> Unit) {
+                  val tv = addText(p, label + ": " + get(), 14f)
+                  val sb = SeekBar(this)
+                  sb.max = max - min
+                  sb.progress = get() - min
+                  sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
+                          set(v + min)
+                          tv.text = label + ": " + (v + min)
+                          Cfg.save(this@MainActivity)
+                      }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  p.addView(sb)
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  Cfg.load(this)
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                  }
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(32, 32, 32, 32)
+                  root.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                  val sv = ScrollView(this)
+                  sv.addView(root)
+                  setContentView(sv)
+
+                  addText(root, "PongBot", 26f)
+                  status = addText(root, "", 16f)
+                  addText(root, "\u0627\u0644\u062E\u0637\u0648\u0627\u062A: \u0661) \u0641\u0639\u0651\u0644 \u0627\u0644\u062E\u062F\u0645\u0629  \u0662) \u0627\u0636\u063A\u0637 \u0627\u0628\u062F\u0623 \u0648\u0648\u0627\u0641\u0642 \u0639\u0644\u0649 \u0627\u0644\u062A\u0642\u0627\u0637 \u0627\u0644\u0634\u0627\u0634\u0629  \u0663) \u0627\u0641\u062A\u062D \u0627\u0644\u0644\u0639\u0628\u0629 \u062E\u0644\u0627\u0644 6 \u062B\u0648\u0627\u0646 \u0648\u0627\u0628\u062F\u0623 \u062C\u0648\u0644\u0629.\n\u0627\u0644\u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0637\u0627\u0631\u0626: \u0632\u0631 \u062E\u0641\u0636 \u0627\u0644\u0635\u0648\u062A. \u0648\u064A\u062A\u0648\u0642\u0641 \u062A\u0644\u0642\u0627\u0626\u064A\u064B\u0627 \u0628\u0639\u062F 5 \u062F\u0642\u0627\u0626\u0642.")
+                  addBtn(root, "\u0661) \u062A\u0641\u0639\u064A\u0644 \u062E\u062F\u0645\u0629 \u0625\u0645\u0643\u0627\u0646\u064A\u0629 \u0627\u0644\u0648\u0635\u0648\u0644") {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+                  addBtn(root, "\u0662) \u0627\u0628\u062F\u0623") { start() }
+                  addBtn(root, "\u0625\u064A\u0642\u0627\u0641") {
+                      startService(Intent(this, CaptureService::class.java).setAction("STOP"))
+                  }
+                  addText(root, "\u0627\u0644\u0636\u0628\u0637 (\u064A\u064F\u0637\u0628\u064E\u0651\u0642 \u0641\u0648\u0631\u064B\u0627 \u0623\u062B\u0646\u0627\u0621 \u0627\u0644\u062A\u0634\u063A\u064A\u0644)")
+                  addSlider(root, "\u062A\u062C\u0627\u0647\u0644 \u0623\u0639\u0644\u0649 \u0627\u0644\u0634\u0627\u0634\u0629 (\u0627\u0644\u0646\u062A\u064A\u062C\u0629) %", 0, 40, { Cfg.top }, { Cfg.top = it })
+                  addSlider(root, "\u062E\u0637 \u0627\u0644\u0645\u0636\u0631\u0628: \u0627\u0631\u062A\u0641\u0627\u0639 \u0646\u0642\u0637\u0629 \u0627\u0635\u0637\u062F\u0627\u0645 \u0627\u0644\u0643\u0631\u0629 %", 50, 95, { Cfg.line }, { Cfg.line = it })
+                  addSlider(root, "\u0627\u0631\u062A\u0641\u0627\u0639 \u0627\u0644\u0625\u0635\u0628\u0639 \u0639\u0644\u0649 \u0627\u0644\u0645\u0636\u0631\u0628 %", 60, 93, { Cfg.fingerY }, { Cfg.fingerY = it })
+                  addSlider(root, "\u0647\u0627\u0645\u0634 \u0627\u0644\u062C\u0627\u0646\u0628\u064A\u0646 %", 0, 20, { Cfg.side }, { Cfg.side = it })
+                  addSlider(root, "\u0627\u0644\u062D\u0633\u0627\u0633\u064A\u0629 (\u0623\u0642\u0644 = \u064A\u0644\u062A\u0642\u0637 \u0623\u0643\u062B\u0631)", 30, 250, { Cfg.sens }, { Cfg.sens = it })
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  status.text = if (BotAccessibility.inst != null) "\u062E\u062F\u0645\u0629 \u0625\u0645\u0643\u0627\u0646\u064A\u0629 \u0627\u0644\u0648\u0635\u0648\u0644: \u0645\u0641\u0639\u0651\u0644\u0629 \u2705" else "\u062E\u062F\u0645\u0629 \u0625\u0645\u0643\u0627\u0646\u064A\u0629 \u0627\u0644\u0648\u0635\u0648\u0644: \u063A\u064A\u0631 \u0645\u0641\u0639\u0651\u0644\u0629 \u274C"
+              }
+
+              private fun start() {
+                  if (BotAccessibility.inst == null) {
+                      Toast.makeText(this, "\u0641\u0639\u0651\u0644 \u0627\u0644\u062E\u062F\u0645\u0629 \u0623\u0648\u0644\u064B\u0627 (\u0627\u0644\u062E\u0637\u0648\u0629 \u0661)", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  val m = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  startActivityForResult(m.createScreenCaptureIntent(), 1)
+              }
+
+              override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+                  super.onActivityResult(req, res, data)
+                  if (req == 1 && res == RESULT_OK && data != null) {
+                      val i = Intent(this, CaptureService::class.java)
+                      i.putExtra("code", res)
+                      i.putExtra("data", data)
+                      startForegroundService(i)
+                      Toast.makeText(this, "\u062A\u0645. \u0627\u0641\u062A\u062D \u0627\u0644\u0644\u0639\u0628\u0629 \u062E\u0644\u0627\u0644 6 \u062B\u0648\u0627\u0646. \u0644\u0644\u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0637\u0627\u0631\u0626: \u062E\u0641\u0636 \u0627\u0644\u0635\u0648\u062A", Toast.LENGTH_LONG).show()
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/pongbot/Access.kt <<'EOF'
+          package com.example.pongbot
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.content.Intent
+          import android.graphics.Path
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.view.KeyEvent
+          import android.view.accessibility.AccessibilityEvent
+          import android.widget.Toast
+          import kotlin.math.abs
+
+          // Moves the paddle with short, separate drags: touch down at the paddle, slide to the target, lift.
+          // The finger is never held on the screen between moves.
+          // Safety: volume-down = emergency stop; 5 failed gestures in a row = automatic stop.
+          class BotAccessibility : AccessibilityService() {
+              companion object {
+                  @Volatile var inst: BotAccessibility? = null
+                  @Volatile var pkg = ""
+                  @Volatile var okCount = 0
+                  @Volatile var cancelCount = 0
+                  const val SPEED = 5f   // max finger speed, pixels per millisecond
+                  const val DEAD = 12f   // ignore moves smaller than this many pixels
+              }
+
+              @Volatile var startX = 0f
+              @Volatile private var wantX = 0f
+              @Volatile private var wantY = 0f
+              @Volatile private var wantActive = false
+              @Volatile private var killed = false
+              @Volatile private var pausedUntil = 0L
+              private var busy = false
+              private var haveX = false
+              private var lastX = 0f
+              private var sentTo = 0f
+              private var fails = 0
+              private val main = Handler(Looper.getMainLooper())
+
+              override fun onServiceConnected() { inst = this }
+
+              override fun onUnbind(intent: Intent?): Boolean {
+                  inst = null
+                  return super.onUnbind(intent)
+              }
+
+              override fun onAccessibilityEvent(e: AccessibilityEvent?) {
+                  if (e == null) return
+                  val p = e.packageName?.toString() ?: return
+                  pkg = p
+              }
+
+              override fun onInterrupt() { liftFinger() }
+
+              // Volume-down = emergency stop (works even if the touch screen stops responding).
+              override fun onKeyEvent(event: KeyEvent?): Boolean {
+                  if (event != null && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && CaptureService.inst != null) {
+                      if (event.action == KeyEvent.ACTION_DOWN) emergencyStop("\u062A\u0645 \u0627\u0644\u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0637\u0627\u0631\u0626")
+                      return true
+                  }
+                  return false
+              }
+
+              fun rearm() {
+                  killed = false
+                  fails = 0
+                  pausedUntil = 0L
+                  okCount = 0
+                  cancelCount = 0
+                  main.post { haveX = false }
+              }
+
+              fun emergencyStop(why: String) {
+                  killed = true
+                  wantActive = false
+                  val msg = why + " (ok=" + okCount + ", cancel=" + cancelCount + ")"
+                  main.post {
+                      Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
+                  }
+                  CaptureService.inst?.stopSelf()
+              }
+
+              fun setTarget(x: Float, y: Float) {
+                  if (killed) return
+                  wantX = x
+                  wantY = y
+                  wantActive = true
+                  main.post { pump() }
+              }
+
+              fun liftFinger() {
+                  wantActive = false
+                  main.post { haveX = false }
+              }
+
+              private fun pump() {
+                  if (busy || killed || !wantActive) return
+                  if (SystemClock.elapsedRealtime() < pausedUntil) return
+                  val y = wantY
+                  val tx = wantX
+                  val from = if (haveX) lastX else (if (startX > 0f) startX else tx)
+                  val dx = tx - from
+                  if (abs(dx) < DEAD) {
+                      if (!haveX) {
+                          haveX = true
+                          lastX = from
+                      }
+                      return
+                  }
+                  val p = Path()
+                  p.moveTo(from, y)
+                  p.lineTo(tx, y)
+                  val dur = (abs(dx) / SPEED).toLong().coerceIn(40L, 140L)
+                  sentTo = tx
+                  busy = true
+                  val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, dur)).build()
+                  val ok = dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
+                      override fun onCompleted(gd: GestureDescription?) {
+                          busy = false
+                          lastX = sentTo
+                          haveX = true
+                          fails = 0
+                          okCount++
+                          main.postDelayed({ pump() }, 10)
+                      }
+                      override fun onCancelled(gd: GestureDescription?) {
+                          failed()
+                      }
+                  }, null)
+                  if (!ok) failed()
+              }
+
+              // A cancelled or refused gesture: pause briefly; 5 in a row = stop everything.
+              private fun failed() {
+                  busy = false
+                  cancelCount++
+                  fails++
+                  if (fails >= 5) {
+                      emergencyStop("\u062A\u0645 \u0627\u0644\u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A: \u0627\u0644\u0646\u0638\u0627\u0645 \u0623\u0644\u063A\u0649 \u0627\u0644\u0644\u0645\u0633 \u0639\u062F\u0629 \u0645\u0631\u0627\u062A")
+                      return
+                  }
+                  pausedUntil = SystemClock.elapsedRealtime() + 600L
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/pongbot/Capture.kt <<'EOF'
+          package com.example.pongbot
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.ContentValues
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.Icon
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.HandlerThread
+          import android.os.IBinder
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.provider.MediaStore
+          import android.util.DisplayMetrics
+          import android.view.WindowManager
+          import android.widget.Toast
+          import kotlin.math.abs
+          import kotlin.math.min
+
+          // Captures the screen at 1/4 size, finds the moving ball, learns the walls from its bounces,
+          // predicts where it will land on the paddle line, and moves the paddle there.
+          class CaptureService : Service() {
+              companion object {
+                  @Volatile var inst: CaptureService? = null
+                  const val ARM_MS = 6000L       // wait before the bot may touch anything
+                  const val MAX_RUN_MS = 300000L // automatic stop after 5 minutes
+                  const val HN = 8               // how many recent ball positions are kept
+              }
+
+              private var projection: MediaProjection? = null
+              private var vdisp: VirtualDisplay? = null
+              private var reader: ImageReader? = null
+              private var thread: HandlerThread? = null
+              private var running = false
+              private var sw = 0
+              private var sh = 0
+              private var frameW = 0
+              private var frameH = 0
+              private var arr = ByteArray(0)
+              private val cnt = IntArray(4096)
+              private val sumR = IntArray(4096)
+              private val sumG = IntArray(4096)
+              private val sumB = IntArray(4096)
+              @Volatile private var snap = false
+              @Volatile private var err = ""
+              @Volatile private var dbgTx = -1f
+
+              // recent ball positions (time in ms from the frame timestamps, x, y in frame pixels)
+              private val ht = LongArray(HN)
+              private val hx = FloatArray(HN)
+              private val hy = FloatArray(HN)
+              private var hn = 0
+              private var lenX = 0   // how many of the latest samples belong to the current straight x segment
+              private var lenY = 0
+              private var vx = 0f    // pixels per millisecond
+              private var vy = 0f
+              // learned limits for the ball CENTRE (frame pixels); NaN = not seen yet
+              private var wallL = Float.NaN
+              private var wallR = Float.NaN
+              private var wallT = Float.NaN
+
+              private var lastConfirmed = 0L
+              private var lastSample = 0L
+              private var moveCount = 0
+              private var still = 0
+              private var armAt = 0L
+              private var endAt = 0L
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val act = intent?.action
+                  if (act == "STOP") {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  if (act == "SNAP") {
+                      snap = true
+                      return START_NOT_STICKY
+                  }
+                  startFg()
+                  if (running) return START_NOT_STICKY
+                  val code = intent?.getIntExtra("code", 0) ?: 0
+                  val data = getData(intent)
+                  if (data == null) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  Cfg.load(this)
+                  try {
+                      val dm = realSize()
+                      sw = dm.widthPixels
+                      sh = dm.heightPixels
+                      val fw = sw / 4
+                      val fh = sh / 4
+                      val t = HandlerThread("pongbot")
+                      t.start()
+                      thread = t
+                      val h = Handler(t.looper)
+                      val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                      val p = mpm.getMediaProjection(code, data)
+                      projection = p
+                      p.registerCallback(object : MediaProjection.Callback() {
+                          override fun onStop() { stopSelf() }
+                      }, h)
+                      val r = ImageReader.newInstance(fw, fh, PixelFormat.RGBA_8888, 2)
+                      reader = r
+                      vdisp = p.createVirtualDisplay("pongbot", fw, fh, dm.densityDpi,
+                          DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, h)
+                      val t0 = SystemClock.elapsedRealtime()
+                      armAt = t0 + ARM_MS
+                      endAt = t0 + MAX_RUN_MS
+                      inst = this
+                      BotAccessibility.inst?.rearm()
+                      BotAccessibility.inst?.startX = sw / 2f
+                      running = true
+                      r.setOnImageAvailableListener({ rd -> onFrame(rd) }, h)
+                  } catch (e: Exception) {
+                      toast("\u0641\u0634\u0644 \u0628\u062F\u0621 \u0627\u0644\u0627\u0644\u062A\u0642\u0627\u0637: " + e.message)
+                      stopSelf()
+                  }
+                  return START_NOT_STICKY
+              }
+
+              @Suppress("DEPRECATION")
+              private fun getData(i: Intent?): Intent? = i?.getParcelableExtra<Intent>("data")
+
+              @Suppress("DEPRECATION")
+              private fun realSize(): DisplayMetrics {
+                  val dm = DisplayMetrics()
+                  (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
+                  return dm
+              }
+
+              private fun startFg() {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(NotificationChannel("bot", "PongBot", NotificationManager.IMPORTANCE_LOW))
+                  val snapPi = PendingIntent.getService(this, 1, Intent(this, CaptureService::class.java).setAction("SNAP"),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                  val stopPi = PendingIntent.getService(this, 2, Intent(this, CaptureService::class.java).setAction("STOP"),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                  val n = Notification.Builder(this, "bot")
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setContentTitle("PongBot \u064A\u0639\u0645\u0644")
+                      .setContentText("\u064A\u0628\u062F\u0623 \u0628\u0639\u062F 6 \u062B\u0648\u0627\u0646. \u0644\u0644\u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0637\u0627\u0631\u0626: \u0632\u0631 \u062E\u0641\u0636 \u0627\u0644\u0635\u0648\u062A")
+                      .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_camera), "\u0635\u0648\u0631\u0629 \u0627\u062E\u062A\u0628\u0627\u0631", snapPi).build())
+                      .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_delete), "\u0625\u064A\u0642\u0627\u0641", stopPi).build())
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              private fun onFrame(r: ImageReader) {
+                  val img = try { r.acquireLatestImage() } catch (e: Exception) { null }
+                  if (img == null) return
+                  try {
+                      val pl = img.planes[0]
+                      val buf = pl.buffer
+                      val n = buf.remaining()
+                      if (arr.size != n) arr = ByteArray(n)
+                      buf.get(arr)
+                      val ts = img.timestamp / 1000000L
+                      val tms = if (ts > 0L) ts else SystemClock.elapsedRealtime()
+                      process(arr, pl.rowStride, img.width, img.height, tms)
+                  } catch (e: Exception) {
+                      err = e.toString()
+                  } finally {
+                      img.close()
+                  }
+              }
+
+              private fun process(a: ByteArray, rs: Int, w: Int, h: Int, tms: Long) {
+                  frameW = w
+                  frameH = h
+                  val y0 = h * Cfg.top / 100
+                  val y1 = h * Cfg.line / 100
+                  val xa = w * Cfg.side / 100
+                  val xb = w - xa
+                  val thr = Cfg.sens
+                  if (y1 - y0 < 8 || xb - xa < 8) return
+
+                  // 1) background colour = the most common colour in the play area
+                  java.util.Arrays.fill(cnt, 0)
+                  java.util.Arrays.fill(sumR, 0)
+                  java.util.Arrays.fill(sumG, 0)
+                  java.util.Arrays.fill(sumB, 0)
+                  var y = y0
+                  while (y < y1) {
+                      var x = xa
+                      while (x < xb) {
+                          val i = y * rs + x * 4
+                          val r = a[i].toInt() and 255
+                          val g = a[i + 1].toInt() and 255
+                          val b = a[i + 2].toInt() and 255
+                          val k = ((r shr 4) shl 8) or ((g shr 4) shl 4) or (b shr 4)
+                          cnt[k]++
+                          sumR[k] += r
+                          sumG[k] += g
+                          sumB[k] += b
+                          x += 3
+                      }
+                      y += 3
+                  }
+                  var best = 0
+                  for (k in 1 until 4096) if (cnt[k] > cnt[best]) best = k
+                  val c = cnt[best]
+                  if (c == 0) return
+                  val bgR = sumR[best] / c
+                  val bgG = sumG[best] / c
+                  val bgB = sumB[best] / c
+
+                  // 2) every pixel that differs from the background belongs to the ball
+                  var n = 0
+                  var sx = 0
+                  var sy = 0
+                  var minX = w
+                  var maxX = -1
+                  var minY = h
+                  var maxY = -1
+                  y = y0
+                  while (y < y1) {
+                      var x = xa
+                      while (x < xb) {
+                          val i = y * rs + x * 4
+                          val r = a[i].toInt() and 255
+                          val g = a[i + 1].toInt() and 255
+                          val b = a[i + 2].toInt() and 255
+                          if (abs(r - bgR) + abs(g - bgG) + abs(b - bgB) > thr) {
+                              n++
+                              sx += x
+                              sy += y
+                              if (x < minX) minX = x
+                              if (x > maxX) maxX = x
+                              if (y < minY) minY = y
+                              if (y > maxY) maxY = y
+                          }
+                          x++
+                      }
+                      y++
+                  }
+
+                  // 3) is it plausibly a ball? small and compact (big or scattered = text, buttons, UI)
+                  val regionW = xb - xa
+                  val regionH = y1 - y0
+                  val maxArea = regionW * regionH * 4 / 100
+                  val found = n in 15..maxArea && (maxX - minX) < regionW * 35 / 100 && (maxY - minY) < regionH * 35 / 100
+                  var bx = 0f
+                  var by = 0f
+                  var rad = 0f
+                  if (found) {
+                      bx = sx.toFloat() / n
+                      by = sy.toFloat() / n
+                      rad = (maxX - minX) / 2f
+                  }
+
+                  // 4) track it: keep recent positions, fit its speed, learn walls from bounces, predict the landing x
+                  val now = SystemClock.elapsedRealtime()
+                  val inside = found && minY > y0 && maxY < y1 - 1
+                  var confirmed = false
+                  var haveTx = false
+                  var tx = 0f
+                  if (inside) {
+                      if (hn > 0 && tms - ht[hn - 1] > 250L) clearHist()
+                      if (hn == 0 || tms > ht[hn - 1]) {
+                          if (hn > 0) {
+                              val dist = abs(bx - hx[hn - 1]) + abs(by - hy[hn - 1])
+                              if (dist > 2f) {
+                                  moveCount++
+                                  still = 0
+                              } else {
+                                  still++
+                                  if (still > 6) moveCount = 0
+                              }
+                          }
+                          addSample(tms, bx, by)
+                          lastSample = now
+                      }
+                      confirmed = moveCount >= 4
+                      if (confirmed && hn >= 2) {
+                          val bc = y1 - (maxY - minY) / 2f
+                          val lo = if (wallL.isNaN()) xa + rad else wallL
+                          val hi = if (wallR.isNaN()) xb - rad else wallR
+                          var thit = 0f
+                          var haveT = false
+                          if (vy > 0.01f) {
+                              thit = (bc - by) / vy
+                              haveT = true
+                          } else if (vy < -0.01f && !wallT.isNaN()) {
+                              thit = ((by - wallT) + (bc - wallT)) / (-vy)
+                              haveT = true
+                          }
+                          if (haveT) {
+                              thit = thit.coerceIn(0f, 4000f)
+                              tx = fold(bx + vx * thit, lo, hi)
+                              haveTx = true
+                          }
+                      }
+                  } else if (now - lastSample > 300L) {
+                      clearHist()
+                  }
+                  if (confirmed) lastConfirmed = now
+                  dbgTx = if (haveTx) tx else -1f
+
+                  if (snap) {
+                      snap = false
+                      saveSnap(a, rs, w, h, y0, y1, xa, xb, bgR, bgG, bgB, found, bx, by, rad, n)
+                  }
+
+                  if (now > endAt) {
+                      endAt = Long.MAX_VALUE
+                      toast("\u0627\u0646\u062A\u0647\u062A \u0645\u062F\u0629 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 (5 \u062F\u0642\u0627\u0626\u0642). \u0627\u0636\u063A\u0637 \u0627\u0628\u062F\u0623 \u0644\u0644\u062A\u0634\u063A\u064A\u0644 \u0645\u0646 \u062C\u062F\u064A\u062F")
+                      stopSelf()
+                      return
+                  }
+
+                  // 5) move the paddle (only when armed, not on our own screen, and a real moving ball is seen)
+                  val svc = BotAccessibility.inst ?: return
+                  val armed = now >= armAt && BotAccessibility.pkg != packageName
+                  if (confirmed && armed) {
+                      if (haveTx) {
+                          val m = sw * 0.04f
+                          val screenX = (tx * sw / w).coerceIn(m, sw - m)
+                          svc.setTarget(screenX, sh * Cfg.fingerY / 100f)
+                      }
+                  } else if (!armed || now - lastConfirmed > 800L) {
+                      svc.liftFinger()
+                  }
+              }
+
+              private fun clearHist() {
+                  hn = 0
+                  lenX = 0
+                  lenY = 0
+                  vx = 0f
+                  vy = 0f
+                  moveCount = 0
+                  still = 0
+              }
+
+              // least-squares speed (value per millisecond) over the last len samples
+              private fun slope(v: FloatArray, len: Int): Float {
+                  if (len < 2 || hn < len) return 0f
+                  val base = ht[hn - 1]
+                  var st = 0.0
+                  var sv = 0.0
+                  for (i in hn - len until hn) {
+                      st += (ht[i] - base).toDouble()
+                      sv += v[i].toDouble()
+                  }
+                  val mt = st / len
+                  val mv = sv / len
+                  var num = 0.0
+                  var den = 0.0
+                  for (i in hn - len until hn) {
+                      val d = (ht[i] - base).toDouble() - mt
+                      num += d * (v[i].toDouble() - mv)
+                      den += d * d
+                  }
+                  return if (den < 1e-6) 0f else (num / den).toFloat()
+              }
+
+              private fun addSample(t: Long, x: Float, y: Float) {
+                  if (hn == HN) {
+                      for (i in 1 until HN) {
+                          ht[i - 1] = ht[i]
+                          hx[i - 1] = hx[i]
+                          hy[i - 1] = hy[i]
+                      }
+                      hn--
+                      if (lenX > hn) lenX = hn
+                      if (lenY > hn) lenY = hn
+                  }
+                  var bounceX = false
+                  var bounceY = false
+                  var vinX = vx
+                  var vinY = vy
+                  if (hn >= 2) {
+                      val a = hn - 1
+                      val dxPrev = hx[a] - hx[a - 1]
+                      val dxNew = x - hx[a]
+                      val dyPrev = hy[a] - hy[a - 1]
+                      val dyNew = y - hy[a]
+                      bounceX = dxPrev * dxNew < 0f && abs(dxPrev) > 1.5f && abs(dxNew) > 1.5f
+                      bounceY = dyPrev * dyNew < 0f && abs(dyPrev) > 1.5f && abs(dyNew) > 1.5f
+                      val dtab = (t - ht[a]).toFloat()
+                      if (bounceX && lenX >= 2) {
+                          vinX = slope(hx, lenX)
+                          // the bounce happened between the two samples: unfold the path to find the wall
+                          val wl = (hx[a] + x + vinX * dtab) / 2f
+                          if (vinX < 0f && wl < frameW * 0.5f) {
+                              wallL = if (wallL.isNaN()) wl else 0.5f * wallL + 0.5f * wl
+                          }
+                          if (vinX > 0f && wl > frameW * 0.5f) {
+                              wallR = if (wallR.isNaN()) wl else 0.5f * wallR + 0.5f * wl
+                          }
+                      }
+                      if (bounceY && lenY >= 2) {
+                          vinY = slope(hy, lenY)
+                          val wt = (hy[a] + y + vinY * dtab) / 2f
+                          if (vinY < 0f && wt < frameH * 0.5f) {
+                              wallT = if (wallT.isNaN()) wt else 0.5f * wallT + 0.5f * wt
+                          }
+                      }
+                  }
+                  ht[hn] = t
+                  hx[hn] = x
+                  hy[hn] = y
+                  hn++
+                  lenX = if (bounceX) 1 else min(lenX + 1, hn)
+                  lenY = if (bounceY) 1 else min(lenY + 1, hn)
+                  if (lenX >= 2) vx = slope(hx, lenX) else if (bounceX) vx = -vinX
+                  if (lenY >= 2) vy = slope(hy, lenY) else if (bounceY) vy = -vinY
+              }
+
+              private fun fold(x: Float, lo: Float, hi: Float): Float {
+                  val wd = hi - lo
+                  if (wd <= 1f) return x
+                  var m = (x - lo) % (2f * wd)
+                  if (m < 0f) m += 2f * wd
+                  return lo + (if (m > wd) 2f * wd - m else m)
+              }
+
+              private fun fmt(f: Float): String = if (f.isNaN()) "-" else f.toInt().toString()
+
+              private fun toast(t: String) {
+                  Handler(Looper.getMainLooper()).post {
+                      Toast.makeText(applicationContext, t, Toast.LENGTH_LONG).show()
+                  }
+              }
+
+              private fun saveSnap(a: ByteArray, rs: Int, w: Int, h: Int, y0: Int, y1: Int, xa: Int, xb: Int,
+                                   bgR: Int, bgG: Int, bgB: Int, found: Boolean, bx: Float, by: Float, rad: Float, n: Int) {
+                  try {
+                      val px = IntArray(w * h)
+                      for (yy in 0 until h) {
+                          for (xx in 0 until w) {
+                              val i = yy * rs + xx * 4
+                              px[yy * w + xx] = Color.rgb(a[i].toInt() and 255, a[i + 1].toInt() and 255, a[i + 2].toInt() and 255)
+                          }
+                      }
+                      val bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                      bm.setPixels(px, 0, w, 0, 0, w, h)
+                      val big = Bitmap.createScaledBitmap(bm, w * 2, h * 2, false)
+                      val cv = Canvas(big)
+                      val p = Paint()
+                      p.strokeWidth = 2f
+                      p.textSize = 22f
+                      p.color = Color.GREEN
+                      cv.drawLine(0f, y0 * 2f, w * 2f, y0 * 2f, p)
+                      p.color = Color.RED
+                      cv.drawLine(0f, y1 * 2f, w * 2f, y1 * 2f, p)
+                      p.color = Color.BLUE
+                      val fy = h * Cfg.fingerY / 100f
+                      cv.drawLine(0f, fy * 2f, w * 2f, fy * 2f, p)
+                      if (xa > 0) {
+                          p.color = Color.YELLOW
+                          cv.drawLine(xa * 2f, 0f, xa * 2f, h * 2f, p)
+                          cv.drawLine(xb * 2f, 0f, xb * 2f, h * 2f, p)
+                      }
+                      if (found) {
+                          p.color = Color.MAGENTA
+                          p.style = Paint.Style.STROKE
+                          cv.drawCircle(bx * 2f, by * 2f, rad * 2f + 4f, p)
+                          p.style = Paint.Style.FILL
+                      }
+                      val tgt = dbgTx
+                      if (tgt >= 0f) {
+                          p.color = Color.CYAN
+                          p.strokeWidth = 5f
+                          cv.drawLine(tgt * 2f, y1 * 2f - 50f, tgt * 2f, y1 * 2f + 50f, p)
+                      }
+                      p.color = Color.BLACK
+                      cv.drawRect(0f, 0f, w * 2f, 64f, p)
+                      p.color = Color.WHITE
+                      cv.drawText("n=" + n + " bg=" + bgR + "," + bgG + "," + bgB + " found=" + found + " moves=" + moveCount, 6f, 26f, p)
+                      cv.drawText("ok=" + BotAccessibility.okCount + " cx=" + BotAccessibility.cancelCount + " L=" + fmt(wallL) + " R=" + fmt(wallR) + " T=" + fmt(wallT) + " " + err, 6f, 56f, p)
+
+                      val vals = ContentValues()
+                      vals.put(MediaStore.Images.Media.DISPLAY_NAME, "pongbot_" + System.currentTimeMillis() + ".png")
+                      vals.put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                      if (Build.VERSION.SDK_INT >= 29) vals.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PongBot")
+                      val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, vals)
+                      if (uri != null) {
+                          contentResolver.openOutputStream(uri)?.use { big.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                          toast("\u062A\u0645 \u062D\u0641\u0638 \u0635\u0648\u0631\u0629 \u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631 \u0641\u064A \u0627\u0644\u0645\u0639\u0631\u0636 (\u0645\u062C\u0644\u062F PongBot)")
+                      } else {
+                          toast("\u062A\u0639\u0630\u0631 \u062D\u0641\u0638 \u0627\u0644\u0635\u0648\u0631\u0629")
+                      }
+                  } catch (e: Exception) {
+                      toast("\u062E\u0637\u0623 \u0641\u064A \u0627\u0644\u0635\u0648\u0631\u0629: " + e.message)
+                  }
+              }
+
+              override fun onDestroy() {
+                  running = false
+                  inst = null
+                  BotAccessibility.inst?.liftFinger()
+                  try { reader?.setOnImageAvailableListener(null, null) } catch (e: Exception) {}
+                  try { vdisp?.release() } catch (e: Exception) {}
+                  try { reader?.close() } catch (e: Exception) {}
+                  try { projection?.stop() } catch (e: Exception) {}
+                  thread?.quitSafely()
+                  super.onDestroy()
+              }
+          }
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PongBot-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
